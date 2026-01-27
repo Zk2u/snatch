@@ -1,0 +1,43 @@
+[package]
+name = "snatch-cli"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Snatch your memories back from Snapchat - download photos & videos from data exports with overlays, EXIF metadata, and correct timestamps"
+license = "MIT"
+repository = "https://github.com/Zk2u/snatch"
+homepage = "https://github.com/Zk2u/snatch"
+documentation = "https://github.com/Zk2u/snatch#readme"
+readme = "README.md"
+keywords = ["snapchat", "memories", "download", "backup", "photos"]
+categories = ["command-line-utilities", "multimedia"]
+exclude = [
+    ".github/",
+    "tests/",
+    "*.snap",
+]
+
+[[bin]]
+name = "snatch"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+anyhow = "1"
+filetime = "0.2"
+little_exif = "0.6"
+futures = "0.3"
+image = { version = "0.25", features = ["webp"] }
+num_cpus = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

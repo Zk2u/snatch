@@ -16,6 +16,7 @@
 //! applied to all frames of the video using FFmpeg's filter system.
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use image::ImageReader;
 use image::{ImageFormat, RgbaImage};
 use std::collections::HashMap;
@@ -324,7 +325,13 @@ pub fn is_ffmpeg_available() -> bool {
 ///     Path::new("video-overlay.png"),
 /// ).unwrap();
 /// ```
-pub fn burn_video_overlay(video_path: &Path, overlay_path: &Path) -> Result<()> {
+pub fn burn_video_overlay(
+    video_path: &Path,
+    overlay_path: &Path,
+    date: &DateTime<Utc>,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+) -> Result<()> {
     if !is_ffmpeg_available() {
         anyhow::bail!("FFmpeg is not available on this system");
     }
@@ -350,6 +357,15 @@ pub fn burn_video_overlay(video_path: &Path, overlay_path: &Path) -> Result<()> 
         let _ = std::fs::remove_file(&temp_overlay);
     };
 
+    // Format creation time as ISO 8601 for FFmpeg
+    let creation_time = date.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+    // Format location as ISO 6709 (e.g., "+40.7128-074.0060/")
+    let location = match (latitude, longitude) {
+        (Some(lat), Some(lon)) => Some(format!("{:+.6}{:+.6}/", lat, lon)),
+        _ => None,
+    };
+
     // Build FFmpeg command:
     // -i input.mp4          : input video
     // -i overlay.png        : input overlay image
@@ -357,48 +373,183 @@ pub fn burn_video_overlay(video_path: &Path, overlay_path: &Path) -> Result<()> 
     //   scale2ref scales overlay [1:v] to match video [0:v] dimensions
     //   then overlay the scaled image on the video
     // -map_metadata 0       : copy metadata from first input (the video)
+    // -metadata creation_time: set the correct creation timestamp
     // -c:a copy             : copy audio stream without re-encoding
     // -y                    : overwrite output file without asking
+    let mut args = vec![
+        "-i".to_string(),
+        video_path.to_str().unwrap_or_default().to_string(),
+        "-i".to_string(),
+        temp_overlay.to_str().unwrap_or_default().to_string(),
+        "-filter_complex".to_string(),
+        "[1:v][0:v]scale2ref[ovr][base];[base][ovr]overlay=0:0:format=auto".to_string(),
+        "-map_metadata".to_string(),
+        "0".to_string(),
+        "-metadata".to_string(),
+        format!("creation_time={}", creation_time),
+    ];
+
+    if let Some(ref loc) = location {
+        args.push("-metadata".to_string());
+        args.push(format!("location={}", loc));
+    }
+
+    args.extend([
+        "-c:a".to_string(),
+        "copy".to_string(),
+        "-y".to_string(),
+        temp_output.to_str().unwrap_or_default().to_string(),
+    ]);
+
     let output = Command::new("ffmpeg")
-        .args([
-            "-i",
-            video_path.to_str().unwrap_or_default(),
-            "-i",
-            temp_overlay.to_str().unwrap_or_default(),
-            "-filter_complex",
-            "[1:v][0:v]scale2ref[ovr][base];[base][ovr]overlay=0:0:format=auto",
-            "-map_metadata",
-            "0",
-            "-c:a",
-            "copy",
-            "-y",
-            temp_output.to_str().unwrap_or_default(),
-        ])
+        .args(&args)
         .output()
         .with_context(|| {
             cleanup_temp();
             "Failed to execute FFmpeg"
         })?;
 
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
     if !output.status.success() {
         cleanup_temp();
-        let stderr = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("FFmpeg failed: {}", stderr);
+    }
+
+    // Verify temp output was created
+    if !temp_output.exists() {
+        cleanup_temp();
+        anyhow::bail!(
+            "FFmpeg did not create output file. Video: {}, Expected temp: {}, FFmpeg stderr: {}",
+            video_path.display(),
+            temp_output.display(),
+            stderr
+        );
     }
 
     // Replace original file with processed version
     if let Err(e) = std::fs::rename(&temp_output, video_path) {
+        let temp_size = std::fs::metadata(&temp_output)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let orig_size = std::fs::metadata(video_path).map(|m| m.len()).unwrap_or(0);
         cleanup_temp();
-        return Err(e).with_context(|| {
-            format!(
-                "Failed to replace {} with processed video",
-                video_path.display()
-            )
-        });
+        anyhow::bail!(
+            "Failed to replace {} with processed video: {} (temp_file: {}, temp_size: {}, orig_size: {})",
+            video_path.display(),
+            e,
+            temp_output.display(),
+            temp_size,
+            orig_size
+        );
     }
 
     // Clean up temp overlay file
     let _ = std::fs::remove_file(&temp_overlay);
+
+    Ok(())
+}
+
+/// Fixes the embedded creation_time and location metadata in an MP4 file.
+///
+/// Snapchat exports often have incorrect embedded timestamps that reflect
+/// when the export was processed rather than when the memory was captured.
+/// This function re-muxes the video with the correct timestamp without
+/// re-encoding, making it very fast.
+///
+/// # Arguments
+///
+/// * `video_path` - Path to the MP4 file to fix.
+/// * `date` - The correct capture date to embed in the file.
+/// * `latitude` - Optional GPS latitude coordinate.
+/// * `longitude` - Optional GPS longitude coordinate.
+///
+/// # Returns
+///
+/// `Ok(())` if successful, or an error if FFmpeg fails.
+pub fn fix_video_metadata(
+    video_path: &Path,
+    date: &DateTime<Utc>,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+) -> Result<()> {
+    if !is_ffmpeg_available() {
+        anyhow::bail!("FFmpeg is not available on this system");
+    }
+
+    // Create a temporary output path
+    let temp_output = video_path.with_extension("temp_fixed.mp4");
+
+    // Format creation time as ISO 8601 for FFmpeg
+    let creation_time = date.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+    // Format location as ISO 6709 (e.g., "+40.7128-074.0060/")
+    let location = match (latitude, longitude) {
+        (Some(lat), Some(lon)) => Some(format!("{:+.6}{:+.6}/", lat, lon)),
+        _ => None,
+    };
+
+    // Build FFmpeg args
+    let mut args = vec![
+        "-i".to_string(),
+        video_path.to_str().unwrap_or_default().to_string(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-metadata".to_string(),
+        format!("creation_time={}", creation_time),
+    ];
+
+    if let Some(ref loc) = location {
+        args.push("-metadata".to_string());
+        args.push(format!("location={}", loc));
+    }
+
+    args.extend([
+        "-y".to_string(),
+        temp_output.to_str().unwrap_or_default().to_string(),
+    ]);
+
+    let output = Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .with_context(|| {
+            let _ = std::fs::remove_file(&temp_output);
+            "Failed to execute FFmpeg"
+        })?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&temp_output);
+        anyhow::bail!("FFmpeg failed: {}", stderr);
+    }
+
+    // Verify temp output was created
+    if !temp_output.exists() {
+        anyhow::bail!(
+            "FFmpeg did not create output file. Video: {}, Expected temp: {}, FFmpeg stderr: {}",
+            video_path.display(),
+            temp_output.display(),
+            stderr
+        );
+    }
+
+    // Replace original file with fixed version
+    if let Err(e) = std::fs::rename(&temp_output, video_path) {
+        let temp_size = std::fs::metadata(&temp_output)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let orig_size = std::fs::metadata(video_path).map(|m| m.len()).unwrap_or(0);
+        let _ = std::fs::remove_file(&temp_output);
+        anyhow::bail!(
+            "Failed to replace {} with fixed video: {} (temp_file: {}, temp_size: {}, orig_size: {})",
+            video_path.display(),
+            e,
+            temp_output.display(),
+            temp_size,
+            orig_size
+        );
+    }
 
     Ok(())
 }
@@ -425,16 +576,26 @@ pub fn burn_video_overlay(video_path: &Path, overlay_path: &Path) -> Result<()> 
 /// use std::path::Path;
 /// use snatch_cli::overlay::burn_overlay_auto;
 ///
+/// let date = Utc::now();
 /// let burned = burn_overlay_auto(
 ///     Path::new("media.mp4"),
 ///     Path::new("media-overlay.png"),
+///     &date,
+///     Some(40.7128),
+///     Some(-74.0060),
 /// ).unwrap();
 ///
 /// if burned {
 ///     println!("Overlay applied successfully");
 /// }
 /// ```
-pub fn burn_overlay_auto(media_path: &Path, overlay_path: &Path) -> Result<bool> {
+pub fn burn_overlay_auto(
+    media_path: &Path,
+    overlay_path: &Path,
+    date: &DateTime<Utc>,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+) -> Result<bool> {
     let extension = media_path
         .extension()
         .and_then(|e| e.to_str())
@@ -448,7 +609,7 @@ pub fn burn_overlay_auto(media_path: &Path, overlay_path: &Path) -> Result<bool>
         }
         "mp4" | "mov" | "avi" | "mkv" => {
             if is_ffmpeg_available() {
-                burn_video_overlay(media_path, overlay_path)?;
+                burn_video_overlay(media_path, overlay_path, date, latitude, longitude)?;
                 Ok(true)
             } else {
                 // FFmpeg not available, skip video overlay
@@ -503,7 +664,14 @@ mod tests {
     #[test]
     fn test_burn_overlay_auto_unknown_extension() {
         // Should return Ok(false) for unknown extensions
-        let result = burn_overlay_auto(Path::new("file.xyz"), Path::new("overlay.png"));
+        let date = Utc::now();
+        let result = burn_overlay_auto(
+            Path::new("file.xyz"),
+            Path::new("overlay.png"),
+            &date,
+            Some(40.7128),
+            Some(-74.0060),
+        );
         // This will fail because the file doesn't exist, but tests the logic path
         assert!(result.is_err() || matches!(result, Ok(false)));
     }

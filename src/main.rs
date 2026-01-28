@@ -489,7 +489,13 @@ fn process_single_file(
     // Burn overlay if applicable
     if burn_overlays {
         if let Some(ref overlay_path) = pending.overlay_path {
-            match overlay::burn_overlay_auto(&pending.path, overlay_path) {
+            match overlay::burn_overlay_auto(
+                &pending.path,
+                overlay_path,
+                &pending.memory.date,
+                pending.memory.latitude,
+                pending.memory.longitude,
+            ) {
                 Ok(true) => {
                     counters.overlays_applied.fetch_add(1, Ordering::Relaxed);
                     overlay_pb.inc(1);
@@ -520,6 +526,30 @@ fn process_single_file(
             pending.memory.latitude,
             pending.memory.longitude,
         );
+    }
+
+    // Fix MP4 embedded metadata (creation_time) for videos without overlays
+    // Videos with overlays already get the correct timestamp from burn_video_overlay
+    if pending.extension == ".mp4"
+        && pending.overlay_path.is_none()
+        && overlay::is_ffmpeg_available()
+    {
+        if let Err(e) = overlay::fix_video_metadata(
+            &pending.path,
+            &pending.memory.date,
+            pending.memory.latitude,
+            pending.memory.longitude,
+        ) {
+            metadata_pb.println(format!(
+                "⚠️  MP4 metadata fix error for {}: {}",
+                pending
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+                e
+            ));
+        }
     }
 
     // Set file timestamp

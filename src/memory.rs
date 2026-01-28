@@ -119,16 +119,20 @@ impl Memory {
             .map(|m| m.as_str().to_lowercase())
     }
 
-    /// Generates a filename based on the memory's capture date.
+    /// Generates a filename based on the memory's capture date and media ID.
     ///
-    /// The format is `YYYY-MM-DD_HH-MM-SS`, which sorts chronologically
-    /// and is filesystem-safe.
+    /// The format is `YYYY-MM-DD_HH-MM-SS_MEDIAID8`, which sorts chronologically,
+    /// is filesystem-safe, and unique even for multiple memories with the same timestamp.
     ///
     /// # Returns
     ///
     /// A string suitable for use as a filename (without extension).
     pub fn filename(&self) -> String {
-        self.date.format("%Y-%m-%d_%H-%M-%S").to_string()
+        let date_part = self.date.format("%Y-%m-%d_%H-%M-%S").to_string();
+        match &self.media_id {
+            Some(mid) => format!("{}_{}", date_part, &mid[..8.min(mid.len())]),
+            None => date_part,
+        }
     }
 }
 
@@ -200,7 +204,21 @@ mod tests {
     }
 
     #[test]
-    fn test_filename_format() {
+    fn test_filename_format_with_media_id() {
+        let memory = Memory {
+            date: DateTime::parse_from_rfc3339("2023-05-15T14:32:10Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            download_link: String::new(),
+            media_id: Some("6c20eda8-3edc-4fc8-b712-5be4f6ff6943".to_string()),
+            latitude: None,
+            longitude: None,
+        };
+        assert_eq!(memory.filename(), "2023-05-15_14-32-10_6c20eda8");
+    }
+
+    #[test]
+    fn test_filename_format_without_media_id() {
         let memory = Memory {
             date: DateTime::parse_from_rfc3339("2023-05-15T14:32:10Z")
                 .unwrap()

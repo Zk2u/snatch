@@ -9,7 +9,9 @@ A high-performance Rust tool for downloading your Snapchat memories from a data 
 - **Fast concurrent downloads** - Configurable parallelism for maximum throughput
 - **Overlay burning** - Composites stickers, text, and drawings onto photos and videos
 - **EXIF metadata** - Embeds capture date and GPS coordinates into JPEGs
-- **Correct timestamps** - Sets file modified times to match when the memory was taken
+- **Video metadata** - Embeds correct timestamps and GPS coordinates into MP4 files
+- **Correct timestamps** - Sets file modified time to match when the memory was taken
+- **Unique filenames** - Includes media ID to prevent collisions for burst photos
 - **Resume support** - Skips already-downloaded files
 - **Progress tracking** - Real-time progress bars for downloads, overlays, and metadata
 
@@ -104,8 +106,24 @@ Options:
 3. **Overlay** - Matches media IDs with overlay files and composites them:
    - Images: Direct alpha blending using the `image` crate
    - Videos: FFmpeg filter graph with scaling to match dimensions
-4. **Metadata** - Embeds EXIF data (date, GPS) into JPEGs using `little_exif`
+4. **Metadata**:
+   - JPEGs: Embeds EXIF data (date, GPS) using `little_exif`
+   - MP4s: Embeds creation_time and GPS location via FFmpeg (ISO 6709 format)
 5. **Timestamps** - Sets file modified time to the capture date
+
+## Output Filenames
+
+Files are named using the capture timestamp plus the first 8 characters of the media ID:
+
+```
+2024-01-15_14-30-45_a1b2c3d4.jpg
+2024-01-15_14-30-45_e5f6g7h8.mp4
+```
+
+This format:
+- Sorts chronologically
+- Prevents collisions when multiple memories have the same timestamp (e.g., burst photos)
+- Remains human-readable
 
 ## Architecture
 
@@ -124,6 +142,7 @@ This ensures downloads and processing happen concurrently rather than sequential
 - **Missing `memories_history.json`?** - Make sure you selected "Export JSON Files" when requesting your data.
 - **Video overlays not working?** - Install FFmpeg and make sure it's in your PATH.
 - **WebP overlay errors?** - Snatch handles WebP files disguised as PNGs automatically.
+- **Wrong dates in photo apps?** - Snatch embeds correct timestamps in both file metadata and MP4 container metadata, so apps like Immich should display the correct date.
 
 ## Compatibility
 
